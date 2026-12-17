@@ -4,6 +4,28 @@ Workflow dùng [Super Productivity](https://super-productivity.com/) (SP) làm h
 
 Repo chỉ chứa phần workflow: proxy MCP, plugin/context cho opencode, skill `rpm-tasks` và mod herdr `sp-task`. [SP desktop](https://github.com/super-productivity/super-productivity), opencode và herdr-app phải được cài sẵn.
 
+## Ảnh demo
+
+Panel `sp-task` bên phải herdr, dùng task mẫu sạch trong project `RPM test`:
+
+![Panel herdr đang theo dõi task, dòng action chạy tô xanh](docs/assets/panel-tracking.png)
+
+![Panel herdr chưa chạy đồng hồ phiên](docs/assets/panel-idle.png)
+
+![Panel sau khi tick 2 subtask](docs/assets/panel-progress.png)
+
+Bật/tắt đồng hồ phiên bằng `start_task` / `stop_task`: dòng action đang chạy chuyển xanh rồi tắt, checkbox tick được trong panel:
+
+![start_task tô xanh dòng action, stop_task tắt xanh](docs/assets/panel-tracking.gif)
+
+Ảnh chụp bằng `herdr-app shot` ở cửa sổ herdr 1920x1080, crop vùng panel `552x1036+1362+26`. Sinh lại GIF:
+
+```sh
+./scripts/capture-demo.sh --seconds 12 --crop 552:1036:1362:26 --out docs/assets/panel-tracking.gif
+```
+
+Chạy script rồi thao tác `start_task` / `stop_task` trong herdr lúc nó đang ghi frame (ghi chú: `--crop` của script dùng dấu `:`, của ImageMagick dùng `x`/`+`).
+
 ## Yêu cầu
 
 - Linux, [Super Productivity](https://super-productivity.com/) desktop v20.3.x ([releases](https://github.com/super-productivity/super-productivity/releases))
