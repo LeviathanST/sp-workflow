@@ -1,17 +1,17 @@
 # sp-workflow
 
-Workflow dùng Super Productivity (SP) làm hệ thống task chính cho agent opencode, kèm panel herdr hiển thị task của phiên đang focus.
+Workflow dùng [Super Productivity](https://super-productivity.com/) (SP) làm hệ thống task chính cho agent opencode, kèm panel herdr hiển thị task của phiên đang focus.
 
-Repo chỉ chứa phần workflow: proxy MCP, plugin/context cho opencode, skill `rpm-tasks` và mod herdr `sp-task`. SP desktop, opencode và herdr-app phải được cài sẵn.
+Repo chỉ chứa phần workflow: proxy MCP, plugin/context cho opencode, skill `rpm-tasks` và mod herdr `sp-task`. [SP desktop](https://github.com/super-productivity/super-productivity), opencode và herdr-app phải được cài sẵn.
 
 ## Yêu cầu
 
-- Linux, Super Productivity desktop v20.3.x
+- Linux, [Super Productivity](https://super-productivity.com/) desktop v20.3.x ([releases](https://github.com/super-productivity/super-productivity/releases))
 - opencode V2
 - herdr-app đã cài và có config trong `~/.config/herdr-app`
 - `node` (chạy proxy và patch herdr), `curl`
 - `go` 1.22+ nếu chưa có `~/.local/bin/sp-mcp` (script build `sp-mcp` từ upstream)
-- Trong SP: Local REST API bật, plugin MCP đã upload (2 bước tay ở dưới)
+- Trong SP: bật [Local REST API](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/3.01-API.md) và upload plugin MCP ([Manage Plugins](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/2.21-Manage-Plugins.md)) (2 bước tay ở dưới)
 
 ## Cài
 
@@ -33,12 +33,12 @@ Cờ tuỳ chọn:
 ./install.sh --bin-dir <dir>
 ```
 
-## Hai bước bấm trong app Super Productivity
+## Hai bước bấm trong app [Super Productivity](https://super-productivity.com/)
 
 Không script nào làm hộ được vì cấu hình SP nằm trong IndexedDB của app:
 
-1. Bật Local REST API trong cài đặt SP. Khi bật, SP ghi token vào `~/.config/superProductivity/local-rest-api-token`.
-2. Settings -> Plugins -> Upload Plugin -> chọn:
+1. Bật [Local REST API](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/3.01-API.md) trong cài đặt SP. Khi bật, SP ghi token vào `~/.config/superProductivity/local-rest-api-token`.
+2. Settings -> Plugins -> Upload Plugin ([Manage Plugins](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/2.21-Manage-Plugins.md)) -> chọn:
    `sp-plugin/super-productivity-mcp-plugin-v0.2.0.zip`
 
 Sau đó mở phiên opencode mới hoặc chạy `opencode reload`, rồi kiểm tra:
@@ -76,6 +76,8 @@ Nếu layout không có node `sheet`/`main` để chèn, script bỏ qua và in 
 - **`herdr sp-task`**: panel hiển thị task của phiên đang focus, notes, subtask checkbox bấm được (PATCH `isDone`), dòng đang chạy đồng hồ phiên tô xanh. Bật/tắt bằng `alt-s` (hoặc `layout.toggle:sp-task`).
 
 Binding runtime nằm ở `~/.local/share/super-productivity-mcp/session-tasks.json`. Token Local REST đọc lúc chạy từ config SP, không nằm trong repo.
+
+Tài liệu tham chiếu của SP: [website](https://super-productivity.com/), [mã nguồn](https://github.com/super-productivity/super-productivity), [API (Local REST, Plugin API)](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/3.01-API.md), [quản lý plugin](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/2.21-Manage-Plugins.md).
 
 ## Dữ liệu cá nhân
 
