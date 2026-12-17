@@ -8,9 +8,9 @@ Repo chỉ chứa phần workflow: proxy MCP, plugin/context cho opencode, skill
 
 Demo end-to-end một task RPM: agent opencode gọi `start_task`, `complete_task`, `stop_task` qua MCP, panel herdr bên phải cập nhật theo (dòng action đang chạy tô xanh, checkbox tick dần, thời gian ghi vào task).
 
-[![Xem video demo](docs/assets/e2e-agent-tour-poster.jpg)](docs/assets/e2e-agent-tour.mp4)
+![Video demo: agent opencode gọi start_task, complete_task, stop_task và panel herdr cập nhật](docs/assets/e2e-agent-tour.gif)
 
-[▶ Xem video MP4 (46s)](docs/assets/e2e-agent-tour.mp4)
+Bản MP4 1920x1280 nét hơn (1.9 MB) nằm cạnh GIF tại `docs/assets/e2e-agent-tour.mp4`.
 
 Video quay bằng frame `herdr-app shot`, dựng caption bằng agentshot, dùng task mẫu sạch trong project `RPM test` (đã xoá task sau khi quay).
 
