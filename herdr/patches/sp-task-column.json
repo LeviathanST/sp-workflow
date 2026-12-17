@@ -1,0 +1,19 @@
+{
+  "id": "sp-task",
+  "type": "column",
+  "children": [
+    {
+      "id": "sp-task-body",
+      "type": "block",
+      "content": {
+        "mod": "sp-task"
+      }
+    }
+  ],
+  "size": {
+    "px": 320
+  },
+  "min": 240,
+  "max": 560,
+  "hidden": true
+}

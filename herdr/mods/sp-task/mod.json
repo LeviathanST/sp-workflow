@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "Super Productivity",
+  "palette": [
+    {
+      "title": "Super Productivity: bật tắt task của phiên",
+      "command": "layout.toggle",
+      "args": {
+        "id": "sp-task"
+      },
+      "words": "super productivity task session phiên"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+# herdr generates these next to a mod on first run
+herdr/mods/**/gpui-kit.d.ts
+herdr/mods/**/jsconfig.json
+*.bak
+*.tmp
+.DS_Store
