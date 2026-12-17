@@ -4,27 +4,15 @@ Workflow dùng [Super Productivity](https://super-productivity.com/) (SP) làm h
 
 Repo chỉ chứa phần workflow: proxy MCP, plugin/context cho opencode, skill `rpm-tasks` và mod herdr `sp-task`. [SP desktop](https://github.com/super-productivity/super-productivity), opencode và herdr-app phải được cài sẵn.
 
-## Ảnh demo
+## Video demo
 
-Panel `sp-task` bên phải herdr, dùng task mẫu sạch trong project `RPM test`:
+Demo end-to-end một task RPM: agent opencode gọi `start_task`, `complete_task`, `stop_task` qua MCP, panel herdr bên phải cập nhật theo (dòng action đang chạy tô xanh, checkbox tick dần, thời gian ghi vào task).
 
-![Panel herdr đang theo dõi task, dòng action chạy tô xanh](docs/assets/panel-tracking.png)
+[![Xem video demo](docs/assets/e2e-agent-tour-poster.jpg)](docs/assets/e2e-agent-tour.mp4)
 
-![Panel herdr chưa chạy đồng hồ phiên](docs/assets/panel-idle.png)
+[▶ Xem video MP4 (46s)](docs/assets/e2e-agent-tour.mp4)
 
-![Panel sau khi tick 2 subtask](docs/assets/panel-progress.png)
-
-Bật/tắt đồng hồ phiên bằng `start_task` / `stop_task`: dòng action đang chạy chuyển xanh rồi tắt, checkbox tick được trong panel:
-
-![start_task tô xanh dòng action, stop_task tắt xanh](docs/assets/panel-tracking.gif)
-
-Ảnh chụp bằng `herdr-app shot` ở cửa sổ herdr 1920x1080, crop vùng panel `552x1036+1362+26`. Sinh lại GIF:
-
-```sh
-./scripts/capture-demo.sh --seconds 12 --crop 552:1036:1362:26 --out docs/assets/panel-tracking.gif
-```
-
-Chạy script rồi thao tác `start_task` / `stop_task` trong herdr lúc nó đang ghi frame (ghi chú: `--crop` của script dùng dấu `:`, của ImageMagick dùng `x`/`+`).
+Video quay bằng frame `herdr-app shot`, dựng caption bằng agentshot, dùng task mẫu sạch trong project `RPM test` (đã xoá task sau khi quay).
 
 ## Yêu cầu
 
