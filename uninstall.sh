@@ -27,7 +27,7 @@ Removes the Super Productivity workflow files. Backups stay in
 
 Options:
   --dry-run           show what would change, change nothing
-  --skip-opencode     leave opencode plugin/skill/MCP entry alone
+  --skip-opencode     leave opencode plugin/command/skill/MCP entry alone
   --skip-herdr        leave herdr mod, layout and keys alone
   --remove-sp-mcp     also delete \$BIN_DIR/sp-mcp
   --purge-data        also delete \$SP_MCP_DATA_DIR (session bindings, bridge dirs)
@@ -115,6 +115,8 @@ fi
 
 if [ "$SKIP_OPENCODE" = 0 ]; then
   remove_file "$OPENCODE_CONFIG_DIR/plugins/sp-awareness.ts"
+  remove_file "$OPENCODE_CONFIG_DIR/commands/idea.md"
+  remove_empty_dir "$OPENCODE_CONFIG_DIR/commands"
   remove_file "$OPENCODE_CONFIG_DIR/skills/rpm-tasks/SKILL.md"
   remove_empty_dir "$OPENCODE_CONFIG_DIR/skills/rpm-tasks"
 

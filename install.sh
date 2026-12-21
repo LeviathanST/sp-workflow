@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install the Super Productivity workflow (opencode MCP proxy + plugin + skill,
-# herdr panel mod). Assumes Super Productivity desktop, opencode and herdr-app
+# Install the Super Productivity workflow (opencode MCP proxy + plugin, command,
+# skill, herdr panel mod). Assumes Super Productivity desktop, opencode and herdr-app
 # are already installed; those are not installed here.
 set -euo pipefail
 
@@ -34,7 +34,7 @@ opencode and herdr-app must already be installed.
 Options:
   --dry-run           show what would change, change nothing
   --rebuild-sp-mcp    rebuild sp-mcp from the pinned upstream commit even if present
-  --skip-opencode     do not copy opencode plugin/skill or register the MCP server
+  --skip-opencode     do not copy opencode plugin/command/skill or register the MCP server
   --skip-herdr        do not copy the herdr mod or patch herdr layout/keys
   --bin-dir <dir>     install binaries here (default: \$HOME/.local/bin)
   -h, --help          show this help
@@ -139,6 +139,7 @@ install_file "$REPO_DIR/bin/sp-mcp-proxy" "$BIN_DIR/sp-mcp-proxy" 0755
 
 if [ "$SKIP_OPENCODE" = 0 ]; then
   install_file "$REPO_DIR/opencode/plugins/sp-awareness.ts" "$OPENCODE_CONFIG_DIR/plugins/sp-awareness.ts"
+  install_file "$REPO_DIR/opencode/commands/idea.md" "$OPENCODE_CONFIG_DIR/commands/idea.md"
   install_file "$REPO_DIR/opencode/skills/rpm-tasks/SKILL.md" "$OPENCODE_CONFIG_DIR/skills/rpm-tasks/SKILL.md"
 
   OPENCODE_CONFIG=""

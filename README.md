@@ -2,7 +2,7 @@
 
 Workflow dùng [Super Productivity](https://super-productivity.com/) (SP) làm hệ thống task chính cho agent opencode, kèm panel herdr hiển thị task của phiên đang focus.
 
-Repo chỉ chứa phần workflow: proxy MCP, plugin/context cho opencode, skill `rpm-tasks` và mod herdr `sp-task`. [SP desktop](https://github.com/super-productivity/super-productivity), opencode và herdr-app phải được cài sẵn.
+Repo chỉ chứa phần workflow: proxy MCP, plugin/context và command `/idea` cho opencode, skill `rpm-tasks` và mod herdr `sp-task`. [SP desktop](https://github.com/super-productivity/super-productivity), opencode và herdr-app phải được cài sẵn.
 
 ## Video demo
 
@@ -65,6 +65,7 @@ herdr-app check ~/.config/herdr-app/mods/sp-task
 | `sp-mcp` (nếu thiếu) | build từ upstream pin commit | `~/.local/bin/sp-mcp` |
 | Proxy đồng hồ theo phiên | `bin/sp-mcp-proxy` | `~/.local/bin/sp-mcp-proxy` |
 | Plugin opencode | `opencode/plugins/sp-awareness.ts` | `~/.config/opencode/plugins/` |
+| Command `/idea` | `opencode/commands/idea.md` | `~/.config/opencode/commands/` |
 | Skill RPM | `opencode/skills/rpm-tasks/SKILL.md` | `~/.config/opencode/skills/rpm-tasks/` |
 | MCP server | `opencode mcp add super-productivity --global` | `opencode.jsonc` |
 | Mod herdr | `herdr/mods/sp-task/` | `~/.config/herdr-app/mods/sp-task/` |
@@ -82,6 +83,7 @@ Nếu layout không có node `sheet`/`main` để chèn, script bỏ qua và in 
   - `start_task` lần nữa trong cùng phiên tự flush đoạn trước rồi rebind.
   - `complete_task`, `bulk_complete_tasks`, `delete_task`, `archive_task` flush thời gian trước khi chuyển tiếp sang `sp-mcp`.
 - **`sp-awareness.ts`**: mỗi lượt prompt chèn context `SP:` cho phiên: block + Actions dạng checkbox `- [ ]`/`- [x]`, trạng thái đồng hồ phiên, hoặc nhắc hỏi người dùng thêm RPM block khi phiên chưa gắn task.
+- **`/idea`**: command biến một ý tưởng bộc phát thành note trong đúng project SP. Agent chọn project (`+Ten` trong lệnh, task phiên đang theo dõi, hoặc project hội thoại nêu rõ; không chắc thì hỏi), trình draft markdown đã viết lại, và chỉ gọi `create_note` sau khi bạn duyệt. Note không pin Today.
 - **`rpm-tasks`**: skill biến yêu cầu thô thành RPM block: Result làm title, Purpose >= 5 lý do, Bridge, If-then, MAP actions là subtask (`* ` cho must), nội dung tiếng Việt, heading tiếng Anh.
 - **`herdr sp-task`**: panel hiển thị task của phiên đang focus, notes, subtask checkbox bấm được (PATCH `isDone`), dòng đang chạy đồng hồ phiên tô xanh. Bật/tắt bằng `alt-s` (hoặc `layout.toggle:sp-task`).
 
@@ -99,7 +101,7 @@ Repo không chứa token, binding, task id, tên tài khoản hay layout cá nh�
 ./uninstall.sh
 ```
 
-Xoá proxy, plugin opencode, skill `rpm-tasks`, MCP `super-productivity` khỏi `opencode.jsonc`, mod `sp-task`, phím `alt-s` và cột `sp-task` khỏi herdr (có backup). Mặc định giữ `~/.local/bin/sp-mcp`, `~/.local/share/super-productivity-mcp` và backup; thêm `--remove-sp-mcp`, `--purge-data` nếu muốn xoá luôn. Cờ `--dry-run`, `--skip-opencode`, `--skip-herdr`, `--bin-dir` giống `install.sh`.
+Xoá proxy, plugin opencode, command `/idea`, skill `rpm-tasks`, MCP `super-productivity` khỏi `opencode.jsonc`, mod `sp-task`, phím `alt-s` và cột `sp-task` khỏi herdr (có backup). Mặc định giữ `~/.local/bin/sp-mcp`, `~/.local/share/super-productivity-mcp` và backup; thêm `--remove-sp-mcp`, `--purge-data` nếu muốn xoá luôn. Cờ `--dry-run`, `--skip-opencode`, `--skip-herdr`, `--bin-dir` giống `install.sh`.
 
 Còn 2 bước tay trong app SP: gỡ plugin MCP trong Settings -> Plugins và tắt Local REST API. Backup nằm ở `~/.local/state/sp-workflow/backups/`.
 
