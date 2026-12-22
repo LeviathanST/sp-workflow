@@ -237,7 +237,7 @@ function rules(id: string): string {
   return [
     "Luật theo dõi (bắt buộc):",
     `- Trong phạm vi title + Actions: làm tiếp. Nếu đồng hồ phiên chưa chạy, gọi start_task(${id}) trước khi sửa file hoặc chạy việc.`,
-    "- Lệch hướng hoặc thêm deliverable ngoài Actions (setup Storybook, đổi scope...): DỪNG trước khi sửa file. Nói 1-2 câu task đang lệch gì, đề xuất một cập nhật cụ thể (thêm subtask, đổi title, hoặc tạo task mới) và chờ người dùng duyệt. Duyệt rồi mới ghi SP bằng MCP (update_task / create_task); nếu tạo task mới hoặc đổi việc sang task khác thì gọi start_task(id mới) để gắn phiên.",
+    "- Lệch hướng hoặc thêm deliverable ngoài Actions (setup Storybook, đổi scope...): DỪNG trước khi sửa file. Nói ngắn task đang lệch gì. Tạo task mới hoặc thêm subtask thì gọi tool `skill` với id `rpm-tasks` để dựng draft đúng template RPM rồi trình draft và chờ người dùng duyệt; không tạo task một dòng. Chỉ sửa title hoặc notes của task hiện tại mới được đề xuất ngắn rồi chờ duyệt. Duyệt rồi mới ghi SP bằng MCP (update_task / create_task); tạo task mới hoặc đổi việc sang task khác thì gọi start_task(id mới) để gắn phiên.",
     "- Người dùng bảo nghỉ hoặc xong việc: gọi stop_task.",
   ].join("\n");
 }
@@ -247,7 +247,7 @@ function taskBlock(task: TaskInfo, entry: Bound, stale: boolean): string {
   if (task.isDone) {
     return [
       `SP: task "${task.title}" (id ${task.id})${project} đã xong.`,
-      "Nếu lượt này có việc mới: đề xuất một task cụ thể kèm project và hỏi người dùng có tạo và gắn vào phiên không. Không tự tạo task hay start_task.",
+      "Nếu lượt này có việc mới: gọi tool `skill` với id `rpm-tasks` để dựng draft RPM block trong project phù hợp, trình draft và chờ người dùng duyệt; duyệt rồi mới tạo task và gọi start_task(id). Không tự tạo task.",
       stale ? staleLine(task.fetchedAt) : "",
     ]
       .filter(Boolean)
@@ -269,13 +269,13 @@ function taskBlock(task: TaskInfo, entry: Bound, stale: boolean): string {
 
 function guardFor(task: TaskInfo, entry: Bound, stale: boolean): string {
   if (task.isDone) {
-    return `SP-GUARD: task "${task.title}" (id ${task.id}) đã xong. Hỏi người dùng có muốn gắn task mới không; không tự tạo.`;
+    return `SP-GUARD: task "${task.title}" (id ${task.id}) đã xong. Việc mới thì qua skill \`rpm-tasks\` (gọi tool \`skill\`, dựng draft, chờ duyệt) rồi mới tạo và gọi start_task; không tự tạo.`;
   }
   const project = task.projectTitle ? `, project ${task.projectTitle}` : "";
   const clock = entry.startedAt ? "đang chạy" : "chưa chạy";
   return [
     `SP-GUARD: task "${task.title}" (id ${task.id})${project}; đồng hồ phiên: ${clock}.`,
-    `Trước khi sửa file ở lượt này: nếu yêu cầu lệch title/Actions hoặc thêm deliverable mới thì DỪNG, nêu lệch ngắn và đề xuất một cập nhật cụ thể, chờ người dùng duyệt rồi mới ghi SP và mới sửa file. Nếu trong phạm vi và đồng hồ chưa chạy thì gọi start_task(${task.id}) trước.`,
+    `Trước khi sửa file ở lượt này: nếu yêu cầu lệch title/Actions hoặc thêm deliverable mới thì DỪNG, nêu lệch ngắn; task hoặc subtask mới phải qua skill \`rpm-tasks\` (gọi tool \`skill\` với id \`rpm-tasks\`), trình draft và chờ người dùng duyệt rồi mới ghi SP và mới sửa file. Nếu trong phạm vi và đồng hồ chưa chạy thì gọi start_task(${task.id}) trước.`,
     stale ? "(SP không đọc được lúc này; task là trạng thái cache gần nhất.)" : "",
   ]
     .filter(Boolean)
@@ -284,12 +284,12 @@ function guardFor(task: TaskInfo, entry: Bound, stale: boolean): string {
 
 const EMPTY = [
   "SP: phiên này chưa gắn task nào trong Super Productivity.",
-  "Nếu tin nhắn này giao một việc thực thi cụ thể (không phải hỏi đáp hay tìm hiểu ngắn): TRƯỚC KHI làm, gọi get_projects rồi đề xuất một task (title là kết quả quan sát được) kèm project, và hỏi một câu có tạo task và gắn vào phiên không. Chỉ tạo sau khi người dùng duyệt (RPM block đầy đủ thì dùng skill rpm-tasks); tạo xong gọi start_task(id). Không tự tạo task hay start_task.",
+  "Nếu tin nhắn này giao một việc thực thi cụ thể (không phải hỏi đáp hay tìm hiểu ngắn): TRƯỚC KHI làm, gọi tool `skill` với id `rpm-tasks` để hỏi cho đủ và dựng draft RPM block trong project phù hợp; trình draft và chỉ ghi sau khi người dùng duyệt, không tạo task một dòng. Tạo xong gọi start_task(id). Không tự tạo task hay start_task.",
   "Người dùng từ chối hoặc chủ đề họ đã cấm hỏi thì thôi; chỉ đề xuất lại khi có việc mới hoặc task vừa xong.",
 ].join("\n");
 
 const EMPTY_GUARD =
-  "SP-GUARD: phiên chưa gắn task nào. Nếu lượt này giao việc thực thi cụ thể (không phải hỏi đáp), trước khi làm hãy đề xuất một task ngắn kèm project và hỏi một câu có tạo và gắn vào phiên không; không tự tạo. Người dùng đã từ chối chủ đề này thì thôi.";
+  "SP-GUARD: phiên chưa gắn task nào. Nếu lượt này giao việc thực thi cụ thể (không phải hỏi đáp), trước khi làm hãy gọi tool `skill` với id `rpm-tasks`, dựng draft RPM block trong project phù hợp, trình draft và chờ người dùng duyệt; không tạo task một dòng hay tự tạo. Người dùng đã từ chối chủ đề này thì thôi.";
 
 const CHILD =
   "SP: phiên con (subagent). Đừng hỏi hay đề xuất gì về Super Productivity, đừng gọi start_task, stop_task hay update_task. Chỉ làm phần việc cha giao và trả kết quả.";

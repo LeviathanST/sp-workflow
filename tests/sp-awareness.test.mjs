@@ -103,7 +103,9 @@ test("prompt hook sets the tracked task block", async () => {
   assert.match(block, /Đồng hồ phiên: chưa chạy\./);
   assert.match(block, /start_task\(T1\)/);
   assert.match(block, /DỪNG trước khi sửa file/);
+  assert.match(block, /rpm-tasks/);
   assert.match(block, /stop_task/);
+  assert.doesNotMatch(block, /task ngắn/);
 });
 
 test("context hook appends SP-GUARD for a bound task", async () => {
@@ -114,6 +116,7 @@ test("context hook appends SP-GUARD for a bound task", async () => {
   assert.match(text, /đồng hồ phiên: chưa chạy/);
   assert.match(text, /start_task\(T1\)/);
   assert.match(text, /DỪNG/);
+  assert.match(text, /rpm-tasks/);
 });
 
 test("clock on uses leafId for the tracked action", async () => {
@@ -132,10 +135,14 @@ test("unbound session gets a task proposal prompt and guard", async () => {
   writeBindings();
   const block = await prompt("ses_empty");
   assert.match(block, /chưa gắn task nào/);
-  assert.match(block, /get_projects/);
+  assert.match(block, /skill/);
+  assert.match(block, /rpm-tasks/);
   assert.match(block, /start_task\(id\)/);
+  assert.doesNotMatch(block, /task ngắn/);
   const text = await guard("ses_empty");
   assert.match(text, /SP-GUARD: phiên chưa gắn task nào/);
+  assert.match(text, /rpm-tasks/);
+  assert.doesNotMatch(text, /task ngắn/);
 });
 
 test("child session gets one line and no guard", async () => {
@@ -151,10 +158,12 @@ test("done task asks for a new task instead of tracking", async () => {
   writeBindings();
   const block = await prompt("ses_done");
   assert.match(block, /đã xong/);
-  assert.match(block, /Không tự tạo task hay start_task/);
+  assert.match(block, /rpm-tasks/);
+  assert.match(block, /Không tự tạo task\./);
   const text = await guard("ses_done");
   assert.match(text, /đã xong/);
-  assert.match(text, /Hỏi người dùng/);
+  assert.match(text, /rpm-tasks/);
+  assert.match(text, /không tự tạo/);
 });
 
 test("unreachable SP falls back to the last cached task", async () => {
