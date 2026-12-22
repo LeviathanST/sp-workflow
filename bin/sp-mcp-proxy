@@ -349,10 +349,15 @@ const handleStart = async (msg) => {
   }
 
   const resolved = await resolveLeaf(taskId);
+  // Starting from a subtask still binds the top-level task, so completing
+  // that subtask clears the clock without dropping the session binding.
+  const parentId =
+    typeof resolved.task?.parentId === 'string' && resolved.task.parentId ? resolved.task.parentId : null;
+  const rootTaskId = parentId ?? taskId;
   const now = new Date().toISOString();
   mutateBindings((data) => {
     data.sessions[sessionID] = {
-      taskId,
+      taskId: rootTaskId,
       leafId: resolved.leafId,
       startedAt: now,
       at: now,
@@ -448,81 +453,87 @@ const prepareFlush = async (tool, msg) => {
   }
 };
 
+/* ---------- unit-test exports ---------- */
+
+module.exports = { handleStart, handleStop, handleCurrent, prepareFlush, readBindings };
+
 /* ---------- MCP stream ---------- */
 
-const child = spawn(TARGET, [], {
-  stdio: ['pipe', 'pipe', 'inherit'],
-  env: process.env,
-});
-
-child.on('error', (error) => {
-  process.stderr.write(`sp-mcp-proxy: ${error.message}\n`);
-  process.exit(1);
-});
-
-// Single writer for child stdout so pass-through and synthetic replies never
-// interleave mid-line.
-if (child.stdout) child.stdout.pipe(process.stdout);
-
-const handleLine = async (line) => {
-  let msg = null;
-  try {
-    msg = JSON.parse(line);
-  } catch {
-    // Not JSON for us; pass it through.
-  }
-
-  if (msg && msg.method === 'tools/call' && msg.id !== undefined && msg.id !== null) {
-    const tool = shortToolName(msg.params?.name);
-    if (tool === 'start_task' || tool === 'stop_task' || tool === 'get_current_task') {
-      debugLog(tool, msg);
-      try {
-        const result =
-          tool === 'start_task'
-            ? await handleStart(msg)
-            : tool === 'stop_task'
-              ? await handleStop(msg)
-              : await handleCurrent(msg);
-        sendResult(msg.id, result);
-      } catch (error) {
-        sendError(msg.id, error);
-      }
-      return;
-    }
-    if (tool && FLUSH_TOOLS.has(tool)) {
-      debugLog(tool, msg);
-      try {
-        await prepareFlush(tool, msg);
-      } catch (error) {
-        process.stderr.write(`sp-mcp-proxy: flush bookkeeping failed: ${error?.message ?? error}\n`);
-      }
-    }
-  }
-
-  if (!child.stdin.destroyed) {
-    try {
-      child.stdin.write(line + '\n');
-    } catch {}
-  }
-};
-
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-let queue = Promise.resolve();
-rl.on('line', (line) => {
-  queue = queue.then(() => handleLine(line)).catch((error) => {
-    process.stderr.write(`sp-mcp-proxy: ${error?.message ?? error}\n`);
+if (require.main === module) {
+  const child = spawn(TARGET, [], {
+    stdio: ['pipe', 'pipe', 'inherit'],
+    env: process.env,
   });
-});
-rl.on('close', () => {
-  queue.finally(() => {
-    try {
-      child.stdin.end();
-    } catch {}
-  });
-});
 
-child.on('exit', (code) => {
-  process.exit(code ?? 0);
-});
-process.on('SIGTERM', () => child.kill('SIGTERM'));
-process.on('SIGINT', () => child.kill('SIGINT'));
+  child.on('error', (error) => {
+    process.stderr.write(`sp-mcp-proxy: ${error.message}\n`);
+    process.exit(1);
+  });
+
+  // Single writer for child stdout so pass-through and synthetic replies never
+  // interleave mid-line.
+  if (child.stdout) child.stdout.pipe(process.stdout);
+
+  const handleLine = async (line) => {
+    let msg = null;
+    try {
+      msg = JSON.parse(line);
+    } catch {
+      // Not JSON for us; pass it through.
+    }
+
+    if (msg && msg.method === 'tools/call' && msg.id !== undefined && msg.id !== null) {
+      const tool = shortToolName(msg.params?.name);
+      if (tool === 'start_task' || tool === 'stop_task' || tool === 'get_current_task') {
+        debugLog(tool, msg);
+        try {
+          const result =
+            tool === 'start_task'
+              ? await handleStart(msg)
+              : tool === 'stop_task'
+                ? await handleStop(msg)
+                : await handleCurrent(msg);
+          sendResult(msg.id, result);
+        } catch (error) {
+          sendError(msg.id, error);
+        }
+        return;
+      }
+      if (tool && FLUSH_TOOLS.has(tool)) {
+        debugLog(tool, msg);
+        try {
+          await prepareFlush(tool, msg);
+        } catch (error) {
+          process.stderr.write(`sp-mcp-proxy: flush bookkeeping failed: ${error?.message ?? error}\n`);
+        }
+      }
+    }
+
+    if (!child.stdin.destroyed) {
+      try {
+        child.stdin.write(line + '\n');
+      } catch {}
+    }
+  };
+
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let queue = Promise.resolve();
+  rl.on('line', (line) => {
+    queue = queue.then(() => handleLine(line)).catch((error) => {
+      process.stderr.write(`sp-mcp-proxy: ${error?.message ?? error}\n`);
+    });
+  });
+  rl.on('close', () => {
+    queue.finally(() => {
+      try {
+        child.stdin.end();
+      } catch {}
+    });
+  });
+
+  child.on('exit', (code) => {
+    process.exit(code ?? 0);
+  });
+  process.on('SIGTERM', () => child.kill('SIGTERM'));
+  process.on('SIGINT', () => child.kill('SIGINT'));
+}
