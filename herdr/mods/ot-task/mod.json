@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "OpenTodo",
+  "palette": [
+    {
+      "title": "OpenTodo: bật tắt task của phiên",
+      "command": "layout.toggle",
+      "args": {
+        "id": "ot-task"
+      },
+      "words": "open todo task session phiên"
+    }
+  ]
+}

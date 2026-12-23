@@ -1,19 +1,56 @@
-// Task hiện tại của phiên opencode đang focus, lấy từ Super Productivity.
+// Task hiện tại của phiên opencode đang focus, lấy từ OpenTodo.
 //
-// Plugin opencode (proxy quanh sp-mcp) ghi mapping sessionID -> taskId (và đồng
-// hồ riêng của phiên: startedAt/leafId) khi agent gọi start_task. Mod này khớp
-// terminal đang focus với phiên opencode, đọc mapping rồi gọi Local REST của SP
-// để lấy task, subtask và notes. Dòng đang track tô xanh: ưu tiên leafId của
-// đồng hồ phiên, không có thì fallback currentTaskId toàn cục của SP.
+// Proxy MCP (ot-mcp-proxy) ghi mapping sessionID -> taskId (và đồng hồ riêng
+// của phiên: startedAt/leafId) khi agent gọi start_task. Mod này khớp terminal
+// đang focus với phiên opencode, đọc mapping rồi gọi REST API của OpenTodo để
+// lấy task, subtask và notes. Dòng đang track tô xanh: ưu tiên leafId của đồng
+// hồ phiên, không có thì fallback timer account (/api/v1/time-entries/running).
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, checking, exec, focused, home, notify, panes, readTextFile, run, theme } from "herdr";
 
-const DATA_FILE = ".local/share/super-productivity-mcp/session-tasks.json";
-const TOKEN_FILE = ".config/superProductivity/local-rest-api-token";
-const API = "http://127.0.0.1:3876";
-const PANEL = "sp-task";
+const CONFIG_FILE = ".config/todo-workflow/config.json";
+const DATA_FILE = ".local/share/todo-workflow/session-tasks.json";
+const DEFAULT_TOKEN_FILE = ".config/opentodo/opencode-token";
+const DEFAULT_API = "http://127.0.0.1:8090";
+const PANEL = "ot-task";
+
+function normalizeTask(raw) {
+  return {
+    ...raw,
+    isDone: Boolean(raw.completed_at),
+    notes: raw.description ?? "",
+    subTaskIds: [],
+  };
+}
+
+function pathForRead(value) {
+  const h = home();
+  if (typeof value !== "string" || !value) return `${h}/${DEFAULT_TOKEN_FILE}`;
+  if (value === "~") return h;
+  if (value.startsWith("~/")) return `${h}/${value.slice(2)}`;
+  if (value.startsWith("/")) return value;
+  return `${h}/${value}`;
+}
+
+function normalizeApi(value) {
+  let raw = typeof value === "string" && value.trim() ? value.trim() : DEFAULT_API;
+  raw = raw.replace(/\/+$/, "");
+  if (raw.endsWith("/mcp")) raw = raw.slice(0, -4);
+  return raw;
+}
+
+async function readConfig() {
+  try {
+    const raw = await readTextFile(`${home()}/${CONFIG_FILE}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
 
 function directoryOf(s) {
   return s?.directory ?? s?.path ?? s?.location?.directory ?? null;
@@ -108,7 +145,9 @@ export default class SpTask extends View {
 
   async readBindings() {
     try {
-      const raw = await readTextFile(`${home()}/${DATA_FILE}`);
+      const cfg = await readConfig();
+      const dir = pathForRead(cfg.dataDir || ".local/share/todo-workflow").replace(/\/+$/, "");
+      const raw = await readTextFile(`${dir}/session-tasks.json`);
       if (!raw) return {};
       const parsed = JSON.parse(raw);
       return parsed && typeof parsed.sessions === "object" && parsed.sessions
@@ -119,60 +158,61 @@ export default class SpTask extends View {
     }
   }
 
-  async readToken() {
-    const tokenRaw = await readTextFile(`${home()}/${TOKEN_FILE}`);
+  async settings() {
+    const cfg = await readConfig();
+    const tokenRaw = await readTextFile(pathForRead(cfg.tokenFile || DEFAULT_TOKEN_FILE));
     const token = String(tokenRaw ?? "").trim();
-    if (!token) throw new Error("chưa bật Local REST API trong SP");
-    return token;
+    if (!token) throw new Error("chưa có token OpenTodo (Settings -> Integrations -> API tokens)");
+    return { api: normalizeApi(cfg.url), token };
+  }
+
+  async apiRequest(method, pathname, body) {
+    const { api, token } = await this.settings();
+    const args = ["-sS", "-m", "5", "-X", method, "-H", `Authorization: Bearer ${token}`];
+    if (body !== undefined) {
+      args.push("-H", "Content-Type: application/json", "-d", JSON.stringify(body));
+    }
+    args.push(`${api}${pathname}`);
+    const res = await exec("curl", args);
+    if (res.code !== 0) throw new Error(res.stderr.trim() || `curl trả ${res.code}`);
+    if (!String(res.stdout ?? "").trim()) return null;
+    let parsed;
+    try {
+      parsed = JSON.parse(res.stdout);
+    } catch {
+      throw new Error("OpenTodo trả dữ liệu không phải JSON");
+    }
+    if (parsed && parsed.error) {
+      throw new Error(String(parsed.error.message ?? parsed.error.code ?? "OpenTodo trả lỗi"));
+    }
+    return parsed;
   }
 
   async fetchTask(taskId) {
-    const token = await this.readToken();
-    const res = await exec("curl", [
-      "-sS",
-      "-m",
-      "3",
-      "-H",
-      `Authorization: Bearer ${token}`,
-      `${API}/tasks/${encodeURIComponent(taskId)}`,
-    ]);
-    if (res.code !== 0) throw new Error(res.stderr.trim() || `curl trả ${res.code}`);
-    const body = JSON.parse(res.stdout);
-    if (!body?.ok) throw new Error(String(body?.error?.message ?? body?.error?.code ?? "không đọc được task"));
-    return body?.data?.task ?? body?.data ?? null;
+    const raw = await this.apiRequest("GET", `/api/v1/tasks/${encodeURIComponent(taskId)}`);
+    if (!raw?.id) throw new Error("không đọc được task");
+    return normalizeTask(raw);
   }
 
   async fetchSubtasks(task) {
-    const ids = Array.isArray(task?.subTaskIds) ? task.subTaskIds : [];
-    if (!ids.length) return [];
-    const results = await Promise.all(
-      ids.map(async (id) => {
-        try {
-          return await this.fetchTask(id);
-        } catch {
-          return null;
-        }
-      })
-    );
-    return results.filter(Boolean);
+    const projectId = task?.project_id;
+    const pathname = projectId
+      ? `/api/v1/tasks?project_id=${encodeURIComponent(projectId)}`
+      : "/api/v1/tasks";
+    const body = await this.apiRequest("GET", pathname);
+    const list = Array.isArray(body?.tasks) ? body.tasks : [];
+    return list
+      .filter((item) => item && item.parent_id === task.id && !item.deleted_at)
+      .sort((a, b) => (a.position ?? a.created_at ?? 0) - (b.position ?? b.created_at ?? 0))
+      .map(normalizeTask);
   }
 
   async fetchCurrentTaskId() {
     try {
-      const token = await this.readToken();
-      const res = await exec("curl", [
-        "-sS",
-        "-m",
-        "3",
-        "-H",
-        `Authorization: Bearer ${token}`,
-        `${API}/status`,
-      ]);
-      if (res.code !== 0) return null;
-      const body = JSON.parse(res.stdout);
-      if (!body?.ok) return null;
-      const data = body.data ?? {};
-      const id = data.currentTaskId ?? data.currentTask?.id ?? null;
+      const body = await this.apiRequest("GET", "/api/v1/time-entries/running");
+      const entry = body?.entry ?? null;
+      if (!entry) return null;
+      const id = entry.taskId ?? entry.task_id ?? entry.task?.id ?? null;
       return typeof id === "string" && id ? id : null;
     } catch {
       return null;
@@ -184,24 +224,9 @@ export default class SpTask extends View {
     this.busySubtask = sub.id;
     cx.notify();
     try {
-      const token = await this.readToken();
-      const res = await exec("curl", [
-        "-sS",
-        "-m",
-        "5",
-        "-X",
-        "PATCH",
-        "-H",
-        `Authorization: Bearer ${token}`,
-        "-H",
-        "Content-Type: application/json",
-        "-d",
-        JSON.stringify({ isDone: !sub.isDone }),
-        `${API}/tasks/${encodeURIComponent(sub.id)}`,
-      ]);
-      if (res.code !== 0) throw new Error(res.stderr.trim() || `curl trả ${res.code}`);
-      const body = JSON.parse(res.stdout);
-      if (!body?.ok) throw new Error(String(body?.error?.message ?? body?.error?.code ?? "không cập nhật được subtask"));
+      await this.apiRequest("PATCH", `/api/v1/tasks/${encodeURIComponent(sub.id)}`, {
+        completed_at: sub.isDone ? null : Date.now(),
+      });
     } catch (e) {
       notify({
         title: "Không cập nhật được subtask",
@@ -274,7 +299,7 @@ export default class SpTask extends View {
     const active = this.currentTaskId === sub.id;
     const blue = t.ansi4 ?? t.accent ?? "#7aa2f7";
     const row = h_flex()
-      .id(`sp-sub-${sub.id}`)
+      .id(`ot-sub-${sub.id}`)
       .gap(6)
       .items_start()
       .px(4)
@@ -339,7 +364,7 @@ export default class SpTask extends View {
     const text = String(this.task?.notes ?? "").trim();
     if (!text) return null;
     const head = h_flex()
-      .id("sp-notes-toggle")
+      .id("ot-notes-toggle")
       .gap(6)
       .items_center()
       .cursor_pointer()
@@ -380,7 +405,7 @@ export default class SpTask extends View {
     const t = theme();
 
     const close = h_flex()
-      .id("sp-task-close")
+      .id("ot-task-close")
       .size(22)
       .items_center()
       .justify_center()
@@ -414,7 +439,7 @@ export default class SpTask extends View {
 
       if (this.subtasks.length) {
         const head = h_flex()
-          .id("sp-subtasks-toggle")
+          .id("ot-subtasks-toggle")
           .gap(6)
           .items_center()
           .cursor_pointer()
@@ -449,7 +474,7 @@ export default class SpTask extends View {
         h_flex()
           .items_center()
           .gap(8)
-          .child(div().flex_1().text_size(14).font_semibold().child("Super Productivity"))
+          .child(div().flex_1().text_size(14).font_semibold().child("OpenTodo"))
           .child(close)
       )
       .child(div().flex_1().min_h(0).overflow_y_scrollbar().child(body));

@@ -6,48 +6,89 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const home = fs.mkdtempSync(path.join(os.tmpdir(), "sp-workflow-awareness-"));
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "todo-workflow-awareness-"));
 const configHome = path.join(home, "config");
 const dataDir = path.join(home, "data");
-fs.mkdirSync(path.join(configHome, "superProductivity"), { recursive: true });
+fs.mkdirSync(path.join(configHome, "opentodo"), { recursive: true });
 fs.mkdirSync(dataDir, { recursive: true });
-fs.writeFileSync(path.join(configHome, "superProductivity", "local-rest-api-token"), "test-token\n");
+fs.writeFileSync(path.join(configHome, "opentodo", "opencode-token"), "test-token\n");
 
 process.env.XDG_CONFIG_HOME = configHome;
-process.env.SP_MCP_DATA_DIR = dataDir;
+process.env.TODO_WORKFLOW_DATA_DIR = dataDir;
 
 const bindingsFile = path.join(dataDir, "session-tasks.json");
-const cacheFile = path.join(dataDir, "sp-awareness-cache.json");
+const cacheFile = path.join(dataDir, "ot-awareness-cache.json");
 
 const tasks = {
   T1: {
     id: "T1",
     title: "Redesign UI/UX Ganbarou có prototype React",
-    isDone: false,
-    projectId: "P1",
-    subTaskIds: ["S1", "S2"],
+    completed_at: null,
+    project_id: "P1",
+    parent_id: null,
+    position: 1,
+    deleted_at: null,
   },
-  S1: { id: "S1", title: "Prototype Lô 01", isDone: true, parentId: "T1" },
-  S2: { id: "S2", title: "Bảng đối chiếu", isDone: false, parentId: "T1" },
-  T2: { id: "T2", title: "Task cache cũ", isDone: false, projectId: "P1", subTaskIds: [] },
-  T3: { id: "T3", title: "Task xong rồi", isDone: true, projectId: "P1", subTaskIds: [] },
+  S1: {
+    id: "S1",
+    title: "Prototype Lô 01",
+    completed_at: 1700000000000,
+    project_id: "P1",
+    parent_id: "T1",
+    position: 2,
+    deleted_at: null,
+  },
+  S2: {
+    id: "S2",
+    title: "Bảng đối chiếu",
+    completed_at: null,
+    project_id: "P1",
+    parent_id: "T1",
+    position: 3,
+    deleted_at: null,
+  },
+  T2: {
+    id: "T2",
+    title: "Task cache cũ",
+    completed_at: null,
+    project_id: "P1",
+    parent_id: null,
+    position: 4,
+    deleted_at: null,
+  },
+  T3: {
+    id: "T3",
+    title: "Task xong rồi",
+    completed_at: 1700000000000,
+    project_id: "P1",
+    parent_id: null,
+    position: 5,
+    deleted_at: null,
+  },
 };
 
 let networkDown = false;
-const response = (body) => ({ ok: body.ok === true, async json() { return body; } });
+const response = (status, body) => ({ ok: status >= 200 && status < 300, status, async json() { return body; } });
 globalThis.fetch = async (input) => {
   if (networkDown) throw new Error("ECONNREFUSED");
-  const url = String(input);
-  if (url.endsWith("/projects")) return response({ ok: true, data: [{ id: "P1", title: "Ganbarou" }] });
-  const match = url.match(/\/tasks\/([^/]+)$/);
+  const url = new URL(String(input));
+  if (url.pathname === "/api/v1/projects") {
+    return response(200, { projects: [{ id: "P1", name: "Ganbarou" }] });
+  }
+  if (url.pathname === "/api/v1/tasks") {
+    const projectId = url.searchParams.get("project_id");
+    const list = Object.values(tasks).filter((task) => !projectId || task.project_id === projectId);
+    return response(200, { tasks: list });
+  }
+  const match = url.pathname.match(/^\/api\/v1\/tasks\/([^/]+)$/);
   if (match) {
     const task = tasks[decodeURIComponent(match[1])];
-    return task ? response({ ok: true, data: { task } }) : response({ ok: false });
+    return task ? response(200, task) : response(404, { error: { code: "not_found" } });
   }
-  return response({ ok: false });
+  return response(404, { error: { code: "not_found" } });
 };
 
-const plugin = (await import(pathToFileURL(path.join(root, "opencode/plugins/sp-awareness.ts")).href)).default;
+const plugin = (await import(pathToFileURL(path.join(root, "opencode/plugins/ot-awareness/index.ts")).href)).default;
 
 const hooks = {};
 const entries = new Map();
@@ -83,7 +124,7 @@ const writeBindings = () => fs.writeFileSync(bindingsFile, JSON.stringify({ sess
 
 const prompt = async (sessionID) => {
   await hooks.prompt({ sessionID });
-  return entries.get(`${sessionID}:sp`);
+  return entries.get(`${sessionID}:ot`);
 };
 
 const guard = async (sessionID) => {
@@ -108,11 +149,11 @@ test("prompt hook sets the tracked task block", async () => {
   assert.doesNotMatch(block, /task ngắn/);
 });
 
-test("context hook appends SP-GUARD for a bound task", async () => {
+test("context hook appends OT-GUARD for a bound task", async () => {
   sessions = { ses_a: { taskId: "T1", at: new Date().toISOString() } };
   writeBindings();
   const text = await guard("ses_a");
-  assert.match(text, /SP-GUARD: task "Redesign UI\/UX Ganbarou có prototype React"/);
+  assert.match(text, /OT-GUARD: task "Redesign UI\/UX Ganbarou có prototype React"/);
   assert.match(text, /đồng hồ phiên: chưa chạy/);
   assert.match(text, /start_task\(T1\)/);
   assert.match(text, /DỪNG/);
@@ -140,7 +181,7 @@ test("unbound session gets a task proposal prompt and guard", async () => {
   assert.match(block, /start_task\(id\)/);
   assert.doesNotMatch(block, /task ngắn/);
   const text = await guard("ses_empty");
-  assert.match(text, /SP-GUARD: phiên chưa gắn task nào/);
+  assert.match(text, /OT-GUARD: phiên chưa gắn task nào/);
   assert.match(text, /rpm-tasks/);
   assert.doesNotMatch(text, /task ngắn/);
 });
@@ -166,7 +207,7 @@ test("done task asks for a new task instead of tracking", async () => {
   assert.match(text, /không tự tạo/);
 });
 
-test("unreachable SP falls back to the last cached task", async () => {
+test("unreachable OpenTodo falls back to the last cached task", async () => {
   networkDown = true;
   sessions = { ses_stale: { taskId: "T2", at: new Date().toISOString() } };
   writeBindings();
@@ -191,21 +232,21 @@ test("unreachable SP falls back to the last cached task", async () => {
   assert.match(block, /lần đọc cuối/);
   assert.match(block, /start_task\(T2\)/);
   const text = await guard("ses_stale");
-  assert.match(text, /SP-GUARD/);
+  assert.match(text, /OT-GUARD/);
   assert.match(text, /Task cache cũ/);
   assert.match(text, /trạng thái cache/);
   networkDown = false;
 });
 
-test("unreachable SP without cache reports it and keeps the task id", async () => {
+test("unreachable OpenTodo without cache reports it and keeps the task id", async () => {
   networkDown = true;
   sessions = { ses_unreach: { taskId: "T9", at: new Date().toISOString() } };
   writeBindings();
   const block = await prompt("ses_unreach");
-  assert.match(block, /chưa đọc được Super Productivity/);
+  assert.match(block, /chưa đọc được OpenTodo/);
   assert.match(block, /T9/);
   const text = await guard("ses_unreach");
-  assert.match(text, /SP-GUARD/);
+  assert.match(text, /OT-GUARD/);
   assert.match(text, /T9/);
   networkDown = false;
 });

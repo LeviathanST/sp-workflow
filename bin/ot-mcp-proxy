@@ -1,0 +1,572 @@
+#!/usr/bin/env node
+'use strict';
+
+// Stdio MCP proxy in front of OpenTodo's HTTP MCP endpoint.
+//
+// Gives each OpenCode session its own time clock instead of the account's
+// single timer:
+//   start_task       -> proxy only: binds session -> {taskId, leafId, startedAt}.
+//                       OpenTodo's start_timer is not touched, so sessions and
+//                       a Focus session on the phone do not steal each other.
+//   stop_task        -> proxy only: logs a closed time entry on the leaf task
+//                       (POST /api/v1/time-entries). The binding stays; the
+//                       running clock is cleared.
+//   get_current_task -> answered from this session's binding.
+//   start_task again -> logs elapsed time first, then rebinds.
+//   complete_tasks / trash_tasks -> logs elapsed time first, then forwards.
+// Everything else is forwarded to OpenTodo's /mcp unchanged.
+//
+// Session id comes from params._meta["ai.opencode/sessionID"], which OpenCode
+// adds to every tools/call.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const readline = require('node:readline');
+
+const HOME = os.homedir();
+const XDG_CONFIG = process.env.XDG_CONFIG_HOME || path.join(HOME, '.config');
+const CONFIG_PATH =
+  process.env.TODO_WORKFLOW_CONFIG || path.join(XDG_CONFIG, 'todo-workflow', 'config.json');
+
+function expandHome(value) {
+  if (typeof value !== 'string' || !value) return value;
+  if (value === '~') return HOME;
+  if (value.startsWith('~/')) return path.join(HOME, value.slice(2));
+  return value;
+}
+
+function readConfig() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const config = readConfig();
+
+function normalizeBase(value, fallback) {
+  let raw = typeof value === 'string' && value.trim() ? value.trim() : fallback;
+  raw = raw.replace(/\/+$/, '');
+  if (raw.endsWith('/mcp')) raw = raw.slice(0, -4);
+  return raw;
+}
+
+const API_BASE = normalizeBase(process.env.TODO_WORKFLOW_URL || config.url, 'http://127.0.0.1:8090');
+const DATA_DIR = expandHome(
+  process.env.TODO_WORKFLOW_DATA_DIR ||
+    config.dataDir ||
+    path.join(HOME, '.local', 'share', 'todo-workflow'),
+);
+const BINDINGS = path.join(DATA_DIR, 'session-tasks.json');
+const LOCK = BINDINGS + '.lock';
+const TOKEN_FILE = expandHome(
+  process.env.TODO_WORKFLOW_TOKEN_FILE ||
+    config.tokenFile ||
+    path.join(XDG_CONFIG, 'opentodo', 'opencode-token'),
+);
+const MCP_URL = `${API_BASE}/mcp`;
+const REST_TIMEOUT = 10_000;
+const MCP_TIMEOUT = 20_000;
+
+function token() {
+  if (process.env.TODO_WORKFLOW_TOKEN) return process.env.TODO_WORKFLOW_TOKEN.trim();
+  try {
+    const value = fs.readFileSync(TOKEN_FILE, 'utf8').trim();
+    return value || null;
+  } catch {
+    return null;
+  }
+}
+
+const sleepCell = new Int32Array(new SharedArrayBuffer(4));
+const sleep = (ms) => Atomics.wait(sleepCell, 0, 0, ms);
+
+const readBindings = () => {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(BINDINGS, 'utf8'));
+    if (parsed && typeof parsed === 'object' && parsed.sessions && typeof parsed.sessions === 'object') {
+      return parsed;
+    }
+  } catch {
+    // Missing or malformed: start empty.
+  }
+  return { sessions: {} };
+};
+
+const writeBindings = (data) => {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = `${BINDINGS}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
+  fs.renameSync(tmp, BINDINGS);
+  try {
+    fs.chmodSync(BINDINGS, 0o600);
+  } catch {
+    // Best effort.
+  }
+};
+
+const mutateBindings = (fn) => {
+  let fd;
+  for (let i = 0; i < 100; i++) {
+    try {
+      fd = fs.openSync(LOCK, 'wx', 0o600);
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') break;
+      sleep(10);
+    }
+  }
+  try {
+    const data = readBindings();
+    data.sessions = { ...data.sessions };
+    const next = fn(data);
+    if (next) writeBindings(next);
+  } catch {
+    // Never break the MCP stream because bookkeeping failed.
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+      try {
+        fs.unlinkSync(LOCK);
+      } catch {}
+    }
+  }
+};
+
+/* ---------- OpenTodo REST ---------- */
+
+const restCall = async (method, pathname, body) => {
+  const headers = { Authorization: `Bearer ${token() || ''}` };
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(`${API_BASE}${pathname}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(REST_TIMEOUT),
+  });
+  const text = await res.text();
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {}
+  return { status: res.status, body: parsed, text };
+};
+
+const restMessage = (res) =>
+  res?.body?.error?.message || res?.body?.error?.code || res?.text || `HTTP ${res?.status ?? 'error'}`;
+
+const codedError = (code, message) => Object.assign(new Error(message), { code });
+
+const getTask = async (id) => {
+  const res = await restCall('GET', `/api/v1/tasks/${encodeURIComponent(id)}`);
+  if (res.status !== 200 || !res.body || !res.body.id) {
+    throw codedError(res.body?.error?.code || `HTTP_${res.status}`, restMessage(res));
+  }
+  return res.body;
+};
+
+const listProjectTasks = async (projectId) => {
+  const query = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+  const res = await restCall('GET', `/api/v1/tasks${query}`);
+  if (res.status !== 200 || !Array.isArray(res.body?.tasks)) {
+    throw codedError(res.body?.error?.code || `HTTP_${res.status}`, restMessage(res));
+  }
+  return res.body.tasks;
+};
+
+const childrenOf = async (task) => {
+  const tasks = await listProjectTasks(task.project_id || null);
+  return tasks
+    .filter((item) => item && item.parent_id === task.id && !item.deleted_at)
+    .sort((a, b) => (a.position ?? a.created_at ?? 0) - (b.position ?? b.created_at ?? 0));
+};
+
+/* Same leaf rule as SP: a parent tracks its first unfinished subtask. */
+const resolveLeaf = async (taskId) => {
+  const task = await getTask(taskId);
+  if (task.completed_at) {
+    throw codedError('TASK_DONE', `Cannot start completed task ${taskId}; mark it not done first`);
+  }
+  const children = await childrenOf(task);
+  if (!children.length) return { taskId, leafId: taskId, task };
+  const open = children.find((child) => !child.completed_at);
+  if (open) return { taskId, leafId: String(open.id), task };
+  throw codedError('TASK_DONE', `All subtasks of ${taskId} are done; mark one as not done first`);
+};
+
+const flushElapsed = async (binding) => {
+  const leafId = typeof binding?.leafId === 'string' && binding.leafId ? binding.leafId : null;
+  const startedMs = Date.parse(binding?.startedAt ?? '');
+  if (!leafId || !Number.isFinite(startedMs)) return { loggedMs: 0 };
+  const elapsed = Date.now() - startedMs;
+  if (elapsed <= 0) return { loggedMs: 0 };
+  const duration = Math.max(1, Math.round(elapsed));
+  const startedAt = new Date(startedMs).toISOString();
+  const endedAt = new Date(startedMs + duration).toISOString();
+  const res = await restCall('POST', '/api/v1/time-entries', {
+    taskId: leafId,
+    startedAt,
+    endedAt,
+  });
+  if (res.status !== 201 && res.status !== 200) {
+    throw codedError(res.body?.error?.code || `HTTP_${res.status}`, restMessage(res));
+  }
+  return { loggedMs: duration, leafId, startedAt, endedAt };
+};
+
+/* ---------- bindings ---------- */
+
+const clearStarted = (sessionID) => {
+  mutateBindings((data) => {
+    const cur = data.sessions[sessionID];
+    if (!cur || (!cur.startedAt && !cur.leafId)) return null;
+    const next = { ...cur };
+    delete next.startedAt;
+    delete next.leafId;
+    data.sessions[sessionID] = next;
+    return data;
+  });
+};
+
+/* ---------- MCP helpers ---------- */
+
+const TOOL_NAMES = ['start_task', 'stop_task', 'get_current_task'];
+const FLUSH_TOOLS = new Set(['complete_tasks', 'trash_tasks']);
+
+const shortToolName = (name) => {
+  if (typeof name !== 'string') return null;
+  for (const key of [...TOOL_NAMES, ...FLUSH_TOOLS]) {
+    if (name === key || name.endsWith(`_${key}`) || name.endsWith(`.${key}`) || name.endsWith(`/${key}`)) {
+      return key;
+    }
+  }
+  return null;
+};
+
+const argsOf = (msg) =>
+  msg?.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {};
+
+const sessionIDOf = (msg) => {
+  const meta = msg?.params?._meta;
+  return meta && typeof meta['ai.opencode/sessionID'] === 'string' ? meta['ai.opencode/sessionID'] : '';
+};
+
+const taskIdOf = (args) => {
+  const id = args && (args.taskId ?? args.task_id ?? args.id);
+  return typeof id === 'string' && id ? id : null;
+};
+
+const taskIdsOf = (args) => {
+  const ids = args && (args.ids ?? args.taskIds ?? args.task_ids);
+  return Array.isArray(ids) ? ids.filter((id) => typeof id === 'string' && id) : [];
+};
+
+const writeStdout = (value) => {
+  try {
+    process.stdout.write(JSON.stringify(value) + '\n');
+  } catch {}
+};
+
+const sendResult = (id, result) => {
+  writeStdout({
+    jsonrpc: '2.0',
+    id,
+    result: {
+      content: [{ type: 'text', text: JSON.stringify(result) }],
+      structuredContent: result,
+      isError: false,
+    },
+  });
+};
+
+const sendError = (id, error) => {
+  const payload = {
+    code: error?.code || 'PROXY_ERROR',
+    message: error?.message ?? String(error),
+    retryable: false,
+  };
+  writeStdout({
+    jsonrpc: '2.0',
+    id,
+    result: { content: [{ type: 'text', text: JSON.stringify(payload) }], isError: true },
+  });
+};
+
+const CLOCK_TOOLS = [
+  {
+    name: 'start_task',
+    description:
+      "Start this session's clock on an OpenTodo task. The first unfinished subtask is tracked; OpenTodo's account timer is not started or stopped.",
+    inputSchema: {
+      type: 'object',
+      properties: { taskId: { type: 'string', description: 'Task id to track.' } },
+      required: ['taskId'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  },
+  {
+    name: 'stop_task',
+    description:
+      "Stop and clear this session's clock, logging the elapsed time as one closed time entry on the tracked leaf task.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
+    name: 'get_current_task',
+    description: "Show this session's running clock and the task it tracks.",
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+];
+
+/* ---------- intercepted tools ---------- */
+
+const handleStart = async (msg) => {
+  const sessionID = sessionIDOf(msg);
+  const taskId = taskIdOf(argsOf(msg));
+  if (!taskId) throw codedError('INVALID_INPUT', 'taskId is required');
+  if (!sessionID) {
+    throw codedError('INVALID_INPUT', 'missing ai.opencode/sessionID; per-session clock needs a session id');
+  }
+
+  const current = readBindings().sessions[sessionID];
+  if (current?.startedAt) {
+    await flushElapsed(current);
+    clearStarted(sessionID);
+  }
+
+  const resolved = await resolveLeaf(taskId);
+  // Starting from a subtask still binds its parent, so completing that
+  // subtask clears the clock without dropping the session binding.
+  const parentId =
+    typeof resolved.task?.parent_id === 'string' && resolved.task.parent_id ? resolved.task.parent_id : null;
+  const rootTaskId = parentId ?? taskId;
+  const now = new Date().toISOString();
+  mutateBindings((data) => {
+    data.sessions[sessionID] = {
+      taskId: rootTaskId,
+      leafId: resolved.leafId,
+      startedAt: now,
+      at: now,
+    };
+    return data;
+  });
+  return {
+    started: true,
+    trackedTaskId: resolved.leafId,
+    takeover: false,
+    via: 'opentodo',
+  };
+};
+
+const handleStop = async (msg) => {
+  const sessionID = sessionIDOf(msg);
+  const binding = sessionID ? readBindings().sessions[sessionID] : null;
+  if (!sessionID || !binding || !binding.startedAt) {
+    return { stopped: false, via: 'opentodo' };
+  }
+  const flushed = await flushElapsed(binding);
+  clearStarted(sessionID);
+  return {
+    stopped: true,
+    taskId: flushed.leafId ?? binding.leafId ?? binding.taskId,
+    loggedMs: flushed.loggedMs,
+    via: 'opentodo',
+  };
+};
+
+const handleCurrent = async (msg) => {
+  const sessionID = sessionIDOf(msg);
+  const binding = sessionID ? readBindings().sessions[sessionID] : null;
+  if (!binding?.startedAt || !binding.leafId) {
+    return { task: null, trackingOnOtherDevice: null, via: 'opentodo' };
+  }
+  const task = await getTask(binding.leafId);
+  return {
+    task: {
+      id: task.id,
+      title: task.title,
+      isDone: Boolean(task.completed_at),
+      projectId: task.project_id ?? null,
+      parentId: task.parent_id ?? null,
+      labelIds: Array.isArray(task.labels) ? task.labels : [],
+      due: task.due ?? null,
+    },
+    trackingOnOtherDevice: null,
+    via: 'opentodo',
+  };
+};
+
+/* Logs elapsed time for every binding touched by a completing/deleting call,
+   then drops or disarms the binding before the real call goes through. */
+const prepareFlush = async (tool, msg) => {
+  const ids = new Set(taskIdsOf(argsOf(msg)));
+  if (!ids.size) return;
+  const data = readBindings();
+  const targets = [];
+  for (const [sid, value] of Object.entries(data.sessions)) {
+    if (!value || typeof value !== 'object') continue;
+    if (!ids.has(value.taskId) && !(value.leafId && ids.has(value.leafId))) continue;
+    targets.push([sid, value]);
+  }
+  for (const [sid, value] of targets) {
+    if (value.startedAt && value.leafId) {
+      try {
+        await flushElapsed(value);
+      } catch (error) {
+        process.stderr.write(
+          `ot-mcp-proxy: logging time for ${value.leafId} failed: ${error?.message ?? error}\n`,
+        );
+        // Keep the running binding so a later stop_task can retry.
+        continue;
+      }
+    }
+    mutateBindings((d) => {
+      const cur = d.sessions[sid];
+      if (!cur) return null;
+      if (ids.has(cur.taskId)) {
+        delete d.sessions[sid];
+      } else {
+        delete cur.startedAt;
+        delete cur.leafId;
+        d.sessions[sid] = cur;
+      }
+      return d;
+    });
+  }
+};
+
+/* ---------- MCP over HTTP ---------- */
+
+const parseMcpBody = (text) => {
+  if (!text || !text.trim()) return null;
+  try {
+    return JSON.parse(text);
+  } catch {}
+  // Accept an SSE-framed answer just in case a proxy adds one.
+  const dataLines = text
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('data:'))
+    .map((line) => line.slice(5).trim())
+    .filter(Boolean);
+  if (!dataLines.length) return null;
+  try {
+    return JSON.parse(dataLines.join('\n'));
+  } catch {
+    return null;
+  }
+};
+
+const forward = async (msg) => {
+  const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' };
+  const bearer = token();
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  let res;
+  try {
+    res = await fetch(MCP_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(msg),
+      signal: AbortSignal.timeout(MCP_TIMEOUT),
+    });
+  } catch (error) {
+    if (msg.id === undefined || msg.id === null) return null;
+    return {
+      jsonrpc: '2.0',
+      id: msg.id,
+      error: { code: -32000, message: `OpenTodo MCP unreachable: ${error?.message ?? error}` },
+    };
+  }
+  const text = await res.text();
+  if (!res.ok) {
+    if (msg.id === undefined || msg.id === null) return null;
+    let message = `OpenTodo MCP HTTP ${res.status}`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed?.error?.message) message += `: ${parsed.error.message}`;
+    } catch {}
+    return { jsonrpc: '2.0', id: msg.id, error: { code: -32000, message } };
+  }
+  const parsed = parseMcpBody(text);
+  if (!parsed) return null;
+  if (msg.method === 'tools/list' && parsed.result && Array.isArray(parsed.result.tools)) {
+    const names = new Set(parsed.result.tools.map((tool) => tool?.name));
+    for (const tool of CLOCK_TOOLS) {
+      if (!names.has(tool.name)) parsed.result.tools.push(tool);
+    }
+  }
+  return parsed;
+};
+
+/* ---------- unit-test exports ---------- */
+
+module.exports = { handleStart, handleStop, handleCurrent, prepareFlush, readBindings };
+
+/* ---------- MCP stream ---------- */
+
+const handleLine = async (line) => {
+  if (!line || !line.trim()) return;
+  let msg;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    writeStdout({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32700, message: 'Parse error' },
+    });
+    return;
+  }
+  if (!msg || typeof msg !== 'object') return;
+
+  if (msg.method === 'tools/call' && msg.id !== undefined && msg.id !== null) {
+    const tool = shortToolName(msg.params?.name);
+    if (tool && TOOL_NAMES.includes(tool)) {
+      try {
+        const result =
+          tool === 'start_task'
+            ? await handleStart(msg)
+            : tool === 'stop_task'
+              ? await handleStop(msg)
+              : await handleCurrent(msg);
+        sendResult(msg.id, result);
+      } catch (error) {
+        sendError(msg.id, error);
+      }
+      return;
+    }
+    if (tool && FLUSH_TOOLS.has(tool)) {
+      try {
+        await prepareFlush(tool, msg);
+      } catch (error) {
+        process.stderr.write(`ot-mcp-proxy: flush bookkeeping failed: ${error?.message ?? error}\n`);
+      }
+    }
+  }
+
+  const response = await forward(msg);
+  if (response) writeStdout(response);
+};
+
+if (require.main === module) {
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  let queue = Promise.resolve();
+  rl.on('line', (line) => {
+    queue = queue
+      .then(() => handleLine(line))
+      .catch((error) => {
+        process.stderr.write(`ot-mcp-proxy: ${error?.message ?? error}\n`);
+      });
+  });
+  rl.on('close', () => {
+    queue.finally(() => process.exit(0));
+  });
+  process.on('SIGTERM', () => process.exit(0));
+  process.on('SIGINT', () => process.exit(0));
+}

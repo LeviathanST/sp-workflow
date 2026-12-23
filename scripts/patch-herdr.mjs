@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Patch (or unpatch) herdr config idempotently: bind alt-s to the sp-task
-// panel, add the hidden sp-task column to a layout, or remove them again.
+// Patch (or unpatch) herdr config idempotently: bind alt-s to the ot-task
+// panel, add the hidden ot-task column to a layout, or remove them again.
+// Also migrates the old sp-task panel ids left by sp-workflow.
 //
 // Usage:
 //   node patch-herdr.mjs keys            <keys.json>
@@ -10,7 +11,7 @@
 //
 // Exit codes: 0 changed or already in the wanted state, 3 skipped (manual
 // step needed), 1 error.
-// SP_WORKFLOW_BACKUP_DIR: if set, the original file is copied there before writing.
+// TODO_WORKFLOW_BACKUP_DIR: if set, the original file is copied there before writing.
 
 import {
   copyFileSync,
@@ -19,10 +20,15 @@ import {
   renameSync,
   writeFileSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 
 const [command, file] = process.argv.slice(2);
-const backupDir = process.env.SP_WORKFLOW_BACKUP_DIR || "";
+const backupDir = process.env.TODO_WORKFLOW_BACKUP_DIR || "";
+
+const ID = "ot-task";
+const LEGACY_ID = "sp-task";
+const TOGGLE = `layout.toggle:${ID}`;
+const LEGACY_TOGGLE = `layout.toggle:${LEGACY_ID}`;
 
 const log = (message) => console.log(message);
 const skip = (message) => {
@@ -56,12 +62,33 @@ const writeJson = (data) => {
   renameSync(tmp, file);
 };
 
-const hasSpTaskColumn = (node) => {
+const isTaskColumn = (node, ids = [ID, LEGACY_ID]) =>
+  Boolean(node) && typeof node === "object" &&
+  (ids.includes(node.id) || (node.content && ids.includes(node.content.mod)));
+
+const hasTaskColumn = (node) => {
   if (!node || typeof node !== "object") return false;
-  if (node.id === "sp-task") return true;
-  if (node.content && node.content.mod === "sp-task") return true;
-  if (Array.isArray(node.children)) return node.children.some(hasSpTaskColumn);
+  if (isTaskColumn(node, [ID])) return true;
+  if (Array.isArray(node.children)) return node.children.some(hasTaskColumn);
   return false;
+};
+
+const filterTaskColumns = (node, ids) => {
+  let removed = false;
+  if (!node || typeof node !== "object") return removed;
+  if (Array.isArray(node.children)) {
+    const kept = [];
+    for (const child of node.children) {
+      if (isTaskColumn(child, ids)) {
+        removed = true;
+        continue;
+      }
+      if (filterTaskColumns(child, ids)) removed = true;
+      kept.push(child);
+    }
+    node.children = kept;
+  }
+  return removed;
 };
 
 const findSheet = (node) => {
@@ -85,39 +112,35 @@ if (command === "keys") {
   if (!data || typeof data !== "object" || !data.global || typeof data.global !== "object") {
     fail(`No "global" keymap in ${file}`);
   }
-  const bound = Object.values(data.global).includes("layout.toggle:sp-task");
-  if (bound) {
-    log(`keys: sp-task toggle already bound in ${file}`);
+  let changed = false;
+  const legacyKeys = Object.keys(data.global).filter((key) => data.global[key] === LEGACY_TOGGLE);
+  const currentKeys = Object.keys(data.global).filter((key) => data.global[key] === TOGGLE);
+  if (legacyKeys.length) {
+    if (!currentKeys.length) {
+      data.global[legacyKeys[0]] = TOGGLE;
+      currentKeys.push(legacyKeys[0]);
+      log(`keys: migrated ${legacyKeys[0]} -> ${TOGGLE} in ${file}`);
+    }
+    for (const key of legacyKeys.slice(currentKeys.length ? (currentKeys[0] === legacyKeys[0] ? 1 : 0) : 0)) {
+      delete data.global[key];
+    }
+    changed = true;
+  }
+  if (currentKeys.length) {
+    if (changed) writeJson(data);
+    else log(`keys: ot-task toggle already bound in ${file}`);
     process.exit(0);
   }
   if (data.global["alt-s"] !== undefined) {
     skip(
-      `keys: alt-s is already used by ${JSON.stringify(data.global["alt-s"])} in ${file}; bind layout.toggle:sp-task manually in herdr`,
+      `keys: alt-s is already used by ${JSON.stringify(data.global["alt-s"])} in ${file}; bind layout.toggle:ot-task manually in herdr`,
     );
   }
-  data.global["alt-s"] = "layout.toggle:sp-task";
+  data.global["alt-s"] = TOGGLE;
   writeJson(data);
-  log(`keys: added alt-s -> layout.toggle:sp-task in ${file}`);
+  log(`keys: added alt-s -> ${TOGGLE} in ${file}`);
   process.exit(0);
 }
-
-const filterSpTaskColumn = (node) => {
-  let removed = false;
-  if (!node || typeof node !== "object") return removed;
-  if (Array.isArray(node.children)) {
-    const kept = [];
-    for (const child of node.children) {
-      if (child && (child.id === "sp-task" || (child.content && child.content.mod === "sp-task"))) {
-        removed = true;
-        continue;
-      }
-      if (filterSpTaskColumn(child)) removed = true;
-      kept.push(child);
-    }
-    node.children = kept;
-  }
-  return removed;
-};
 
 if (command === "keys-remove") {
   const data = readJson();
@@ -125,49 +148,53 @@ if (command === "keys-remove") {
     fail(`No "global" keymap in ${file}`);
   }
   const keys = Object.keys(data.global).filter(
-    (key) => data.global[key] === "layout.toggle:sp-task",
+    (key) => data.global[key] === TOGGLE || data.global[key] === LEGACY_TOGGLE,
   );
   if (!keys.length) {
-    log(`keys: no layout.toggle:sp-task binding in ${file}`);
+    log(`keys: no layout.toggle:ot-task binding in ${file}`);
     process.exit(0);
   }
   for (const key of keys) delete data.global[key];
   writeJson(data);
-  log(`keys: removed ${keys.join(", ")} (layout.toggle:sp-task) from ${file}`);
+  log(`keys: removed ${keys.join(", ")} (layout.toggle:ot-task) from ${file}`);
   process.exit(0);
 }
 
 if (command === "layout-remove") {
   const data = readJson();
-  if (!filterSpTaskColumn(data)) {
-    log(`layout: no sp-task column in ${file}`);
+  if (!filterTaskColumns(data, [ID, LEGACY_ID])) {
+    log(`layout: no ot-task column in ${file}`);
     process.exit(0);
   }
   writeJson(data);
-  log(`layout: removed sp-task column from ${file}`);
+  log(`layout: removed ot-task column from ${file}`);
   process.exit(0);
 }
 
 if (command === "layout") {
   const data = readJson();
-  if (hasSpTaskColumn(data)) {
-    log(`layout: sp-task column already present in ${file}`);
+  let changed = filterTaskColumns(data, [LEGACY_ID]);
+  if (changed) log(`layout: removed legacy sp-task column from ${file}`);
+  if (hasTaskColumn(data)) {
+    if (changed) writeJson(data);
+    else log(`layout: ot-task column already present in ${file}`);
     process.exit(0);
   }
   const sheet = findSheet(data);
   if (!sheet) {
+    if (changed) writeJson(data);
     skip(
-      `layout: no sheet/main node in ${file}; add herdr/patches/sp-task-column.json beside "main" manually`,
+      `layout: no sheet/main node in ${file}; add herdr/patches/ot-task-column.json beside "main" manually`,
     );
   }
   const column = {
-    id: "sp-task",
+    id: ID,
     type: "column",
     children: [
       {
-        id: "sp-task-body",
+        id: "ot-task-body",
         type: "block",
-        content: { mod: "sp-task" },
+        content: { mod: ID },
       },
     ],
     size: { px: 320 },
@@ -178,7 +205,7 @@ if (command === "layout") {
   const mainIndex = sheet.children.findIndex((child) => child && child.id === "main");
   sheet.children.splice(mainIndex + 1, 0, column);
   writeJson(data);
-  log(`layout: added hidden sp-task column to ${file}`);
+  log(`layout: added hidden ot-task column to ${file}`);
   process.exit(0);
 }
 
