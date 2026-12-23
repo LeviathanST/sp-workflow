@@ -1,12 +1,12 @@
 {
-  "id": "sp-task",
+  "id": "ot-task",
   "type": "column",
   "children": [
     {
-      "id": "sp-task-body",
+      "id": "ot-task-body",
       "type": "block",
       "content": {
-        "mod": "sp-task"
+        "mod": "ot-task"
       }
     }
   ],

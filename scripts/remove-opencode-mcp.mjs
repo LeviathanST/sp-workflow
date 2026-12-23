@@ -3,7 +3,7 @@
 // trailing commas are allowed and preserved).
 //
 // Usage: node remove-opencode-mcp.mjs <opencode.jsonc> [server-name]
-// SP_WORKFLOW_BACKUP_DIR: if set, the original file is copied there before writing.
+// TODO_WORKFLOW_BACKUP_DIR: if set, the original file is copied there before writing.
 
 import {
   copyFileSync,
@@ -15,8 +15,8 @@ import {
 import { basename, join } from "node:path";
 
 const file = process.argv[2];
-const name = process.argv[3] || "super-productivity";
-const backupDir = process.env.SP_WORKFLOW_BACKUP_DIR || "";
+const name = process.argv[3] || "opentodo";
+const backupDir = process.env.TODO_WORKFLOW_BACKUP_DIR || "";
 
 if (!file) {
   console.error("usage: remove-opencode-mcp.mjs <opencode.jsonc> [server-name]");

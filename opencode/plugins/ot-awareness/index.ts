@@ -3,32 +3,71 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Agent awareness cho Super Productivity.
+ * Agent awareness cho OpenTodo.
  *
  * Mỗi phiên opencode nhận hai lớp:
- * - Instructions entry `sp` (đặt lại mỗi prompt): task đang gắn, project,
+ * - Instructions entry `ot` (đặt lại mỗi prompt): task đang gắn, project,
  *   Actions dạng checkbox và trạng thái đồng hồ phiên; phiên chưa gắn task
  *   thì nhận lời đề xuất tạo task.
- * - `SP-GUARD` đẩy vào system mỗi request model qua hook `context` (chạy cả
+ * - `OT-GUARD` đẩy vào system mỗi request model qua hook `context` (chạy cả
  *   sau tool continuation): buộc agent so việc đang làm với task, dừng đề
  *   xuất khi lệch, gọi start_task khi đồng hồ phiên chưa chạy.
  *
- * Binding đọc từ session-tasks.json; task đọc từ Local REST của app. Task
- * đọc được gần nhất được cache để SP tắt vẫn còn context mà tham chiếu.
- * Session con (subagent) chỉ nhận một dòng không hỏi gì về SP.
+ * Binding đọc từ session-tasks.json; task đọc từ REST API của OpenTodo. Task
+ * đọc được gần nhất được cache để OpenTodo tắt vẫn còn context mà tham chiếu.
+ * Session con (subagent) chỉ nhận một dòng không hỏi gì về OpenTodo.
  */
 
-const DATA_DIR =
-  process.env.SP_MCP_DATA_DIR || join(homedir(), ".local", "share", "super-productivity-mcp");
-const BINDINGS = join(DATA_DIR, "session-tasks.json");
-const CACHE_FILE = join(DATA_DIR, "sp-awareness-cache.json");
-const TOKEN_FILE = join(
-  process.env.XDG_CONFIG_HOME || join(homedir(), ".config"),
-  "superProductivity",
-  "local-rest-api-token",
+const HOME = homedir();
+const XDG_CONFIG = process.env.XDG_CONFIG_HOME || join(HOME, ".config");
+const CONFIG_FILE =
+  process.env.TODO_WORKFLOW_CONFIG || join(XDG_CONFIG, "todo-workflow", "config.json");
+
+function expandHome(value: string): string {
+  if (value === "~") return HOME;
+  if (value.startsWith("~/")) return join(HOME, value.slice(2));
+  return value;
+}
+
+function readConfig(): Record<string, any> {
+  try {
+    const parsed = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+const config = readConfig();
+
+function normalizeBase(value: unknown, fallback: string): string {
+  let raw = typeof value === "string" && value.trim() ? value.trim() : fallback;
+  raw = raw.replace(/\/+$/, "");
+  if (raw.endsWith("/mcp")) raw = raw.slice(0, -4);
+  return raw;
+}
+
+const API = normalizeBase(
+  process.env.TODO_WORKFLOW_URL || config.url,
+  "http://127.0.0.1:8090",
 );
-const API = "http://127.0.0.1:3876";
-const KEY = "sp";
+const DATA_DIR = expandHome(
+  String(
+    process.env.TODO_WORKFLOW_DATA_DIR ||
+      config.dataDir ||
+      join(HOME, ".local", "share", "todo-workflow"),
+  ),
+);
+const TOKEN_FILE = expandHome(
+  String(
+    process.env.TODO_WORKFLOW_TOKEN_FILE ||
+      config.tokenFile ||
+      join(XDG_CONFIG, "opentodo", "opencode-token"),
+  ),
+);
+const BINDINGS = join(DATA_DIR, "session-tasks.json");
+const CACHE_FILE = join(DATA_DIR, "ot-awareness-cache.json");
+const KEY = "ot";
 const TASK_TTL = 5_000;
 const STALE_TTL = 20_000;
 const PROJECT_TTL = 60_000;
@@ -81,6 +120,7 @@ function boundEntry(sessionID: string): Bound | null {
 }
 
 function token(): string | null {
+  if (process.env.TODO_WORKFLOW_TOKEN) return process.env.TODO_WORKFLOW_TOKEN.trim() || null;
   try {
     const value = readFileSync(TOKEN_FILE, "utf8").trim();
     return value || null;
@@ -98,18 +138,17 @@ async function restGet<T>(path: string): Promise<T | null> {
       signal: AbortSignal.timeout(HTTP_TIMEOUT),
     });
     if (!res.ok) return null;
-    const body = (await res.json()) as any;
-    return body?.ok ? (body.data as T) : null;
+    return (await res.json()) as T;
   } catch {
     return null;
   }
 }
 
 async function getTask(id: string): Promise<Record<string, any> | null> {
-  const data = await restGet<Record<string, any>>(`/tasks/${encodeURIComponent(id)}`);
-  if (!data) return null;
-  const task = (data as any).task ?? data;
-  return task && typeof task === "object" ? task : null;
+  const task = await restGet<Record<string, any>>(`/api/v1/tasks/${encodeURIComponent(id)}`);
+  if (!task || typeof task !== "object" || !task.id) return null;
+  if (task.deleted_at) return null;
+  return task;
 }
 
 let projectCache: { at: number; byId: Map<string, string> } = { at: 0, byId: new Map() };
@@ -118,12 +157,12 @@ async function projectTitle(projectId?: string): Promise<string | null> {
   if (!projectId) return null;
   const now = Date.now();
   if (now - projectCache.at >= PROJECT_TTL) {
-    const data = await restGet<any>("/projects");
+    const data = await restGet<any>("/api/v1/projects");
     const list = Array.isArray(data) ? data : Array.isArray(data?.projects) ? data.projects : null;
     if (list) {
       const byId = new Map<string, string>();
       for (const p of list) {
-        if (p && typeof p.id === "string" && typeof p.title === "string") byId.set(p.id, p.title);
+        if (p && typeof p.id === "string" && typeof p.name === "string") byId.set(p.id, p.name);
       }
       projectCache = { at: now, byId };
     } else {
@@ -137,27 +176,29 @@ async function readTask(id: string): Promise<TaskInfo | null> {
   const task = await getTask(id);
   if (!task) return null;
 
-  const subIds: string[] = Array.isArray(task.subTaskIds) ? task.subTaskIds : [];
-  const subTasks = await Promise.all(
-    subIds.map(async (subId): Promise<SubTask | null> => {
-      const sub = await getTask(String(subId));
-      if (!sub) return null;
-      return {
-        id: String(sub.id ?? subId),
-        title: String(sub.title ?? ""),
-        isDone: !!sub.isDone,
-      };
-    }),
-  );
+  const projectId = typeof task.project_id === "string" && task.project_id ? task.project_id : undefined;
+  const listPath = projectId
+    ? `/api/v1/tasks?project_id=${encodeURIComponent(projectId)}`
+    : "/api/v1/tasks";
+  const listed = await restGet<{ tasks?: any[] }>(listPath);
+  const all = Array.isArray(listed?.tasks) ? listed.tasks : [];
+  const subs: SubTask[] = all
+    .filter((item) => item && item.parent_id === id && !item.deleted_at)
+    .sort((a, b) => (a.position ?? a.created_at ?? 0) - (b.position ?? b.created_at ?? 0))
+    .map((item) => ({
+      id: String(item.id ?? ""),
+      title: String(item.title ?? ""),
+      isDone: !!item.completed_at,
+    }))
+    .filter((item) => item.id);
 
-  const projectId = typeof task.projectId === "string" ? task.projectId : undefined;
   return {
     id,
     title: String(task.title ?? ""),
-    isDone: !!task.isDone,
+    isDone: !!task.completed_at,
     projectId,
     projectTitle: await projectTitle(projectId),
-    subs: subTasks.filter((sub): sub is SubTask => !!sub),
+    subs,
     fetchedAt: Date.now(),
   };
 }
@@ -223,7 +264,7 @@ function stamp(ms: number): string {
 }
 
 function staleLine(fetchedAt: number): string {
-  return `SP không đọc được Super Productivity lúc này; trạng thái trên là lần đọc cuối lúc ${stamp(fetchedAt)}.`;
+  return `OpenTodo không đọc được lúc này; trạng thái trên là lần đọc cuối lúc ${stamp(fetchedAt)}.`;
 }
 
 function clockLine(task: TaskInfo, entry: Bound): string {
@@ -237,7 +278,7 @@ function rules(id: string): string {
   return [
     "Luật theo dõi (bắt buộc):",
     `- Trong phạm vi title + Actions: làm tiếp. Nếu đồng hồ phiên chưa chạy, gọi start_task(${id}) trước khi sửa file hoặc chạy việc.`,
-    "- Lệch hướng hoặc thêm deliverable ngoài Actions (setup Storybook, đổi scope...): DỪNG trước khi sửa file. Nói ngắn task đang lệch gì. Tạo task mới hoặc thêm subtask thì gọi tool `skill` với id `rpm-tasks` để dựng draft đúng template RPM rồi trình draft và chờ người dùng duyệt; không tạo task một dòng. Chỉ sửa title hoặc notes của task hiện tại mới được đề xuất ngắn rồi chờ duyệt. Duyệt rồi mới ghi SP bằng MCP (update_task / create_task); tạo task mới hoặc đổi việc sang task khác thì gọi start_task(id mới) để gắn phiên.",
+    "- Lệch hướng hoặc thêm deliverable ngoài Actions (setup Storybook, đổi scope...): DỪNG trước khi sửa file. Nói ngắn task đang lệch gì. Tạo task mới hoặc thêm subtask thì gọi tool `skill` với id `rpm-tasks` để dựng draft đúng template RPM rồi trình draft và chờ người dùng duyệt; không tạo task một dòng. Chỉ sửa title hoặc notes của task hiện tại mới được đề xuất ngắn rồi chờ duyệt. Duyệt rồi mới ghi OpenTodo bằng MCP (create_tasks / update_tasks); tạo task mới hoặc đổi việc sang task khác thì gọi start_task(id mới) để gắn phiên.",
     "- Người dùng bảo nghỉ hoặc xong việc: gọi stop_task.",
   ].join("\n");
 }
@@ -246,7 +287,7 @@ function taskBlock(task: TaskInfo, entry: Bound, stale: boolean): string {
   const project = task.projectTitle ? ` trong project "${task.projectTitle}"` : "";
   if (task.isDone) {
     return [
-      `SP: task "${task.title}" (id ${task.id})${project} đã xong.`,
+      `OT: task "${task.title}" (id ${task.id})${project} đã xong.`,
       "Nếu lượt này có việc mới: gọi tool `skill` với id `rpm-tasks` để dựng draft RPM block trong project phù hợp, trình draft và chờ người dùng duyệt; duyệt rồi mới tạo task và gọi start_task(id). Không tự tạo task.",
       stale ? staleLine(task.fetchedAt) : "",
     ]
@@ -254,7 +295,7 @@ function taskBlock(task: TaskInfo, entry: Bound, stale: boolean): string {
       .join("\n");
   }
 
-  const lines = [`SP: phiên này đang theo dõi task "${task.title}" (id ${task.id})${project}.`];
+  const lines = [`OT: phiên này đang theo dõi task "${task.title}" (id ${task.id})${project}.`];
   if (task.subs.length) {
     lines.push("Actions:");
     for (const sub of task.subs) {
@@ -269,37 +310,37 @@ function taskBlock(task: TaskInfo, entry: Bound, stale: boolean): string {
 
 function guardFor(task: TaskInfo, entry: Bound, stale: boolean): string {
   if (task.isDone) {
-    return `SP-GUARD: task "${task.title}" (id ${task.id}) đã xong. Việc mới thì qua skill \`rpm-tasks\` (gọi tool \`skill\`, dựng draft, chờ duyệt) rồi mới tạo và gọi start_task; không tự tạo.`;
+    return `OT-GUARD: task "${task.title}" (id ${task.id}) đã xong. Việc mới thì qua skill \`rpm-tasks\` (gọi tool \`skill\`, dựng draft, chờ duyệt) rồi mới tạo và gọi start_task; không tự tạo.`;
   }
   const project = task.projectTitle ? `, project ${task.projectTitle}` : "";
   const clock = entry.startedAt ? "đang chạy" : "chưa chạy";
   return [
-    `SP-GUARD: task "${task.title}" (id ${task.id})${project}; đồng hồ phiên: ${clock}.`,
-    `Trước khi sửa file ở lượt này: nếu yêu cầu lệch title/Actions hoặc thêm deliverable mới thì DỪNG, nêu lệch ngắn; task hoặc subtask mới phải qua skill \`rpm-tasks\` (gọi tool \`skill\` với id \`rpm-tasks\`), trình draft và chờ người dùng duyệt rồi mới ghi SP và mới sửa file. Nếu trong phạm vi và đồng hồ chưa chạy thì gọi start_task(${task.id}) trước.`,
-    stale ? "(SP không đọc được lúc này; task là trạng thái cache gần nhất.)" : "",
+    `OT-GUARD: task "${task.title}" (id ${task.id})${project}; đồng hồ phiên: ${clock}.`,
+    `Trước khi sửa file ở lượt này: nếu yêu cầu lệch title/Actions hoặc thêm deliverable mới thì DỪNG, nêu lệch ngắn; task hoặc subtask mới phải qua skill \`rpm-tasks\` (gọi tool \`skill\` với id \`rpm-tasks\`), trình draft và chờ người dùng duyệt rồi mới ghi OpenTodo và mới sửa file. Nếu trong phạm vi và đồng hồ chưa chạy thì gọi start_task(${task.id}) trước.`,
+    stale ? "(OpenTodo không đọc được lúc này; task là trạng thái cache gần nhất.)" : "",
   ]
     .filter(Boolean)
     .join("\n");
 }
 
 const EMPTY = [
-  "SP: phiên này chưa gắn task nào trong Super Productivity.",
+  "OT: phiên này chưa gắn task nào trong OpenTodo.",
   "Nếu tin nhắn này giao một việc thực thi cụ thể (không phải hỏi đáp hay tìm hiểu ngắn): TRƯỚC KHI làm, gọi tool `skill` với id `rpm-tasks` để hỏi cho đủ và dựng draft RPM block trong project phù hợp; trình draft và chỉ ghi sau khi người dùng duyệt, không tạo task một dòng. Tạo xong gọi start_task(id). Không tự tạo task hay start_task.",
   "Người dùng từ chối hoặc chủ đề họ đã cấm hỏi thì thôi; chỉ đề xuất lại khi có việc mới hoặc task vừa xong.",
 ].join("\n");
 
 const EMPTY_GUARD =
-  "SP-GUARD: phiên chưa gắn task nào. Nếu lượt này giao việc thực thi cụ thể (không phải hỏi đáp), trước khi làm hãy gọi tool `skill` với id `rpm-tasks`, dựng draft RPM block trong project phù hợp, trình draft và chờ người dùng duyệt; không tạo task một dòng hay tự tạo. Người dùng đã từ chối chủ đề này thì thôi.";
+  "OT-GUARD: phiên chưa gắn task nào. Nếu lượt này giao việc thực thi cụ thể (không phải hỏi đáp), trước khi làm hãy gọi tool `skill` với id `rpm-tasks`, dựng draft RPM block trong project phù hợp, trình draft và chờ người dùng duyệt; không tạo task một dòng hay tự tạo. Người dùng đã từ chối chủ đề này thì thôi.";
 
 const CHILD =
-  "SP: phiên con (subagent). Đừng hỏi hay đề xuất gì về Super Productivity, đừng gọi start_task, stop_task hay update_task. Chỉ làm phần việc cha giao và trả kết quả.";
+  "OT: phiên con (subagent). Đừng hỏi hay đề xuất gì về OpenTodo, đừng gọi start_task, stop_task hay update_tasks. Chỉ làm phần việc cha giao và trả kết quả.";
 
 function unreachableBlock(taskId: string): string {
-  return `SP: phiên này gắn task id ${taskId} nhưng chưa đọc được Super Productivity và chưa có trạng thái cache. Khi cần ghi SP, kiểm tra app bằng MCP get_task; không tự tạo task.`;
+  return `OT: phiên này gắn task id ${taskId} nhưng chưa đọc được OpenTodo và chưa có trạng thái cache. Khi cần ghi OpenTodo, kiểm tra app bằng MCP get_task; không tự tạo task.`;
 }
 
 function unreachableGuard(taskId: string): string {
-  return `SP-GUARD: gắn task id ${taskId} nhưng chưa đọc được task. Lệch hướng thì dừng và đề xuất, không tự sửa SP; kiểm tra app bằng get_task khi cần ghi.`;
+  return `OT-GUARD: gắn task id ${taskId} nhưng chưa đọc được task. Lệch hướng thì dừng và đề xuất, không tự sửa OpenTodo; kiểm tra app bằng get_task khi cần ghi.`;
 }
 
 async function reminderText(sessionID: string, entry: Bound | null): Promise<string> {
@@ -333,7 +374,7 @@ async function isChildSession(ctx: any, sessionID: string): Promise<boolean> {
 }
 
 export default {
-  id: "sp.reminder",
+  id: "ot.awareness",
   server: async () => ({}),
   setup(ctx: any) {
     try {
@@ -351,11 +392,11 @@ export default {
             }
           }),
         ).catch((error: any) => {
-          console.error("[sp-awareness] context hook unavailable:", error?.message ?? error);
+          console.error("[ot-awareness] context hook unavailable:", error?.message ?? error);
         });
       }
     } catch (error: any) {
-      console.error("[sp-awareness] context hook unavailable:", error?.message ?? error);
+      console.error("[ot-awareness] context hook unavailable:", error?.message ?? error);
     }
 
     ctx.session.hook("prompt", async (event: any) => {
@@ -370,7 +411,7 @@ export default {
         }
         await ctx.session.instructions.entry.put({ sessionID, key: KEY, value });
       } catch {
-        // Không chặn lượt gửi nếu SP hoặc file binding lỗi.
+        // Không chặn lượt gửi nếu OpenTodo hoặc file binding lỗi.
       }
     });
   },
