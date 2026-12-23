@@ -77,12 +77,12 @@ Nếu layout không có node `sheet`/`main` để chèn, script bỏ qua và in 
 ## Thành phần
 
 - **`sp-mcp-proxy`**: proxy stdio quanh `sp-mcp`. Mỗi phiên opencode có đồng hồ riêng:
-  - `start_task(taskId)` không gọi timer toàn cục của SP; proxy ghi binding `{taskId, leafId, startedAt}` (task cha theo subtask chưa xong đầu tiên như SP).
+  - `start_task(taskId)` không gọi timer toàn cục của SP; proxy ghi binding `{taskId, leafId, startedAt}` (task cha theo subtask chưa xong đầu tiên như SP). Nếu `taskId` là subtask, binding vẫn lấy task cha làm `taskId` và subtask làm `leafId`, để `complete_task(subtask)` chỉ tắt đồng hồ chứ không xoá binding.
   - `stop_task` cộng thời gian đã trôi qua vào leaf task qua Local REST `POST /tasks/:id/time`, rồi tắt đồng hồ nhưng giữ binding block.
   - `get_current_task` trả task đang chạy của chính phiên.
   - `start_task` lần nữa trong cùng phiên tự flush đoạn trước rồi rebind.
   - `complete_task`, `bulk_complete_tasks`, `delete_task`, `archive_task` flush thời gian trước khi chuyển tiếp sang `sp-mcp`.
-- **`sp-awareness.ts`**: mỗi lượt prompt chèn context `SP:` cho phiên: block + Actions dạng checkbox `- [ ]`/`- [x]`, trạng thái đồng hồ phiên, hoặc nhắc hỏi người dùng thêm RPM block khi phiên chưa gắn task.
+- **`sp-awareness.ts`**: mỗi lượt prompt đặt context `SP:` cho phiên (task, project, Actions `- [ ]`/`- [x]`, trạng thái đồng hồ; phiên chưa gắn task thì nhắc dùng skill `rpm-tasks` dựng draft RPM block). Mỗi request model còn có `SP-GUARD` trong system: việc trong phạm vi thì làm và gọi `start_task` nếu đồng hồ chưa chạy; việc lệch hướng hoặc task/subtask mới thì dừng, dựng draft qua skill `rpm-tasks` và chờ duyệt trước khi sửa file. Task đọc được gần nhất được cache để SP tắt vẫn còn context; session con không nhận lời nhắc ngoài một dòng.
 - **`/idea`**: command biến một ý tưởng bộc phát thành note trong đúng project SP. Agent chọn project (`+Ten` trong lệnh, task phiên đang theo dõi, hoặc project hội thoại nêu rõ; không chắc thì hỏi), trình draft markdown đã viết lại, và chỉ gọi `create_note` sau khi bạn duyệt. Note không pin Today.
 - **`rpm-tasks`**: skill biến yêu cầu thô thành RPM block: Result làm title, Purpose >= 5 lý do, Bridge, If-then, MAP actions là subtask (`* ` cho must), nội dung tiếng Việt, heading tiếng Anh.
 - **`herdr sp-task`**: panel hiển thị task của phiên đang focus, notes, subtask checkbox bấm được (PATCH `isDone`), dòng đang chạy đồng hồ phiên tô xanh. Bật/tắt bằng `alt-s` (hoặc `layout.toggle:sp-task`).
@@ -90,6 +90,14 @@ Nếu layout không có node `sheet`/`main` để chèn, script bỏ qua và in 
 Binding runtime nằm ở `~/.local/share/super-productivity-mcp/session-tasks.json`. Token Local REST đọc lúc chạy từ config SP, không nằm trong repo.
 
 Tài liệu tham chiếu của SP: [website](https://super-productivity.com/), [mã nguồn](https://github.com/super-productivity/super-productivity), [API (Local REST, Plugin API)](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/3.01-API.md), [quản lý plugin](https://github.com/super-productivity/super-productivity/blob/master/docs/wiki/2.21-Manage-Plugins.md).
+
+## Test
+
+```sh
+node --test tests/
+```
+
+`tests/sp-mcp-proxy.test.mjs` chạy proxy với Local REST giả và thư mục binding tạm; `tests/sp-awareness.test.mjs` chạy plugin với ctx và fetch giả. Không gọi Super Productivity thật. Cần Node chạy trực tiếp `.ts` (máy hiện tại Node 26).
 
 ## Dữ liệu cá nhân
 
